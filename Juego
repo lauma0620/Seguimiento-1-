@@ -1,0 +1,218 @@
+Sistema-avanzado-mediciones-de-reflejos-
+desde la máquina importar Pin, mem32 importar tiempo, aleatorio
+
+========================
+Direcciones de registro
+========================
+GPIO_OUT_REG = 0x3FF44004 GPIO_OUT_W1TS_REG = 0x3FF44008 GPIO_OUT_W1TC_REG = 0x3FF4400C
+
+========================
+Definir LED y zumbador
+========================
+LED_PINS = [2, 4, 5] PIN_ZUMBADOR = 18 MÁSCARAS_LED = [1 << p para p en LED_PINS] MÁSCARA_ZUMBADOR = 1 << PIN_ZUMBADOR
+
+para p en LED_PINS + [BUZZER_PIN]: Pin(p, Pin.OUT)
+
+========================
+Botones
+========================
+btn_j1 = [Pin(15, Pin.IN, Pin.PULL_DOWN), Pin(16, Pin.IN, Pin.PULL_DOWN), Pin(17, Pin.IN, Pin.PULL_DOWN), Pin(19, Pin.IN, Pin.PULL_DOWN)]
+
+btn_j2 = [Pin(21, Pin.IN, Pin.PULL_DOWN), Pin(22, Pin.IN, Pin.PULL_DOWN), Pin(23, Pin.IN, Pin.PULL_DOWN), Pin(25, Pin.IN, Pin.PULL_DOWN)]
+
+btn_inicio = Pin(26, Pin.IN, Pin.PULL_DOWN) btn_finalizar = Pin(27, Pin.IN, Pin.PULL_DOWN) btn_interrupcion = Pin(14, Pin.IN, Pin.PULL_DOWN)
+
+========================
+Variables del juego
+========================
+puntaje = {1: 0, 2: 0} tiempos = {1: [], 2: []} juego_activo = True
+
+========================
+Función anti-rebote
+========================
+def esperar_boton(pin): if pin.value() == 1: time.sleep(0.02) # retardo de anti-rebote if pin.value() == 1: while pin.value() == 1: # esperar a que se suelte time.sleep(0.005) return True return False
+
+========================
+Control por registros (mem32)
+========================
+def led_on(máscara): mem32[GPIO_OUT_W1TS_REG] = máscara
+
+def led_off(máscara): mem32[GPIO_OUT_W1TC_REG] = máscara
+
+def buzzer_on(): mem32[GPIO_OUT_W1TS_REG] = BUZZER_MASK
+
+def buzzer_off(): mem32[GPIO_OUT_W1TC_REG] = BUZZER_MASK
+
+========================
+Utilidades
+========================
+def esperar_inicio(): print("\nPresione el botón de INICIO (GPIO26) para comenzar") while btn_inicio.value() == 0: time.sleep(0.1)
+
+def esperar_finalizar(): return btn_finalizar.value() == 1
+
+def activar_estimulo(): salida = random.choice(["led", "buzzer"]) if salida == "led": idx = random.randrange(len(LED_MASKS)) led_on(LED_MASKS[idx]) return idx, "led" else: buzzer_on() return None, "buzzer"
+
+def desactivar_estimulo(idx, tipo): si tipo == "led" y idx no es None: led_off(LED_MASKS[idx]) de lo contrario: buzzer_off()
+
+========================
+Juego de reflejos
+========================
+def jugar_ronda(jugadores): puntaje global, tiempos
+
+idx, tipo = activar_estimulo()
+start = time.ticks_ms()
+ganador = None
+tiempos_reaccion = {1: None, 2: None}
+
+while True:
+    if btn_interrupcion.value() == 1:
+        desactivar_estimulo(idx, tipo)
+        return 'INTERRUPT', None, tiempos_reaccion
+
+    if jugadores == 1:
+        if any(esperar_boton(b) for b in btn_j1):
+            rt = time.ticks_diff(time.ticks_ms(), start)
+            tiempos_reaccion[1] = rt
+            tiempos[1].append(rt)
+            puntaje[1] += 1
+            print(f"Jugador 1 reaccionó en {rt} ms")
+            ganador = 1
+            break
+
+    elif jugadores == 2:
+        if any(esperar_boton(b) for b in btn_j1) and tiempos_reaccion[1] is None:
+            rt = time.ticks_diff(time.ticks_ms(), start)
+            tiempos_reaccion[1] = rt
+            tiempos[1].append(rt)
+            print(f"Jugador 1 reaccionó en {rt} ms")
+
+        if any(esperar_boton(b) for b in btn_j2) and tiempos_reaccion[2] is None:
+            rt = time.ticks_diff(time.ticks_ms(), start)
+            tiempos_reaccion[2] = rt
+            tiempos[2].append(rt)
+            print(f"Jugador 2 reaccionó en {rt} ms")
+
+        if tiempos_reaccion[1] is not None and tiempos_reaccion[2] is not None:
+            if tiempos_reaccion[1] < tiempos_reaccion[2]:
+                puntaje[1] += 1
+                ganador = 1
+            elif tiempos_reaccion[2] < tiempos_reaccion[1]:
+                puntaje[2] += 1
+                ganador = 2
+            else:
+                ganador = "Empate"
+            break
+
+    if esperar_finalizar():
+        desactivar_estimulo(idx, tipo)
+        return False, None, tiempos_reaccion
+
+desactivar_estimulo(idx, tipo)
+return True, ganador, tiempos_reaccion
+========================
+Juego de memoria (siempre 2 jugadores)
+========================
+def jugar_memoria(_): puntaje global, tiempos print("\nMODO MEMORIA ACTIVADO (2 Jugadores)")
+
+secuencia = []
+ronda = 1
+
+while not esperar_finalizar():
+    nuevo_led = random.choice([m for m in LED_MASKS if not secuencia or m != secuencia[-1]])
+    secuencia.append(nuevo_led)
+    print(f"Ronda {ronda} - longitud secuencia: {len(secuencia)}")
+
+    for mask in secuencia:
+        led_on(mask)
+        time.sleep(0.5)
+        led_off(mask)
+        time.sleep(0.25)
+
+    jugadores_a_jugar = [1, 2]
+
+    for jugador in jugadores_a_jugar:
+        botones = btn_j1 if jugador == 1 else btn_j2
+        correcto = True
+        print(f"Jugador {jugador} debe repetir la secuencia...")
+
+        for expected_mask in secuencia:
+            pressed_mask = None
+            start = time.ticks_ms()
+            while pressed_mask is None:
+                if esperar_finalizar():
+                    print("Finalizar presionado. Saliendo modo memoria.")
+                    mostrar_resultados_finales()
+                    return
+                for i, b in enumerate(botones[:len(LED_MASKS)]):
+                    if esperar_boton(b):
+                        pressed_mask = LED_MASKS[i]
+                        rt = time.ticks_diff(time.ticks_ms(), start)
+                        tiempos[jugador].append(rt)
+                        print(f"Jugador {jugador} presionó en {rt} ms")
+
+                        if pressed_mask != expected_mask:
+                            correcto = False
+                            print(f"ERROR: Jugador {jugador} presionó el LED incorrecto!")
+                            break
+                time.sleep(0.01)
+
+            if not correcto:
+                break
+
+        if correcto:
+            puntaje[jugador] += 1
+            print(f"Jugador {jugador} acertó la ronda (Puntaje: {puntaje[jugador]})")
+        else:
+            print(f"Jugador {jugador} falló la ronda (Puntaje: {puntaje[jugador]})")
+
+    ronda += 1
+    time.sleep(0.6)
+
+print("Salida de modo memoria por botón FINALIZAR")
+mostrar_resultados_finales()
+========================
+Resultados finales
+========================
+def mostrar_resultados_finales(): print("\nRESULTADOS FINALES") for j in [1, 2]: if tiempos[j]: promedio = sum(tiempos[j]) / len(tiempos[j]) print(f"Jugador {j} -> {puntaje[j]} victorias, promedio: {promedio:.2f} ms") else: print(f"Jugador {j} -> {puntaje[j]} victorias, sin tiempo registrado")
+
+if puntaje[1] > puntaje[2]:
+    print("GANADOR: Jugador 1")
+elif puntaje[2] > puntaje[1]:
+    print("GANADOR: Jugador 2")
+else:
+    print("RESULTADO: Empate")
+========================
+Programa principal
+========================
+print("JUEGO DE REFLEJOS") print("1. Reflejos (1 Jugador)") print("2. Reflejos (2 Jugadores)") print("Para activar MEMORIA (siempre 2 jugadores) presione el botón GPIO14")
+
+modo = int(input("Ingrese 1 o 2: ")) esperar_inicio() print("\nJuego iniciado")
+
+ronda = 1 mientras juego_activo: if btn_interrupcion.value() == 1: jugar_memoria(modo) time.sleep(0.5) continuar
+
+print(f"\nRonda {ronda}")
+resultado = jugar_ronda(modo)
+
+if isinstance(resultado, tuple) and resultado[0] == 'INTERRUPT':
+    jugar_memoria(modo)
+    time.sleep(0.5)
+    continue
+
+continuar, ganador, tiempos_r = resultado
+if not continuar:
+    juego_activo = False
+    break
+
+if modo == 1:
+    print(f"Puntaje Jugador 1: {puntaje[1]}")
+else:
+    print(f"Puntaje Jugador 1: {puntaje[1]}")
+    print(f"Puntaje Jugador 2: {puntaje[2]}")
+    if ganador == "Empate":
+        print("Resultado: Empate")
+    else:
+        print(f"Ganador de la ronda: Jugador {ganador}")
+
+ronda += 1
+time.sleep(1)
+mostrar_resultados_finales()
